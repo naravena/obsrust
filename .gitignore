@@ -1,0 +1,4 @@
+/target/
+/recordings/
+/capture-config.json
+/obs-rust-gpui.zip

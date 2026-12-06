@@ -1,0 +1,26 @@
+{
+  "output_dir": "recordings",
+  "fps": 30,
+  "target": { "type": "desktop" },
+  "audio_enabled": false,
+  "audio_devices": ["Microphone (device name)", "System loopback device name"],
+  "audio_muted": false,
+  "audio_gain": 1.0,
+  "video_filter": null,
+  "audio_filter": null,
+  "stream_url": "rtmp://YOUR_SERVER/live/STREAM_KEY",
+  "video_bitrate": "4500k",
+  "recording_format": "mkv",
+  "output_mode": "recording",
+  "scenes": [
+    {
+      "name": "Escena principal",
+      "overlays": [
+        { "type": "text", "text": "En directo", "x": 30, "y": 30, "size": 36 },
+        { "type": "image", "path": "assets/logo.png", "x": 30, "y": 90 },
+        { "type": "camera", "device": "USB Camera", "x": 1450, "y": 30, "width": 480, "height": 270 }
+      ]
+    }
+  ],
+  "active_scene": 0
+}
