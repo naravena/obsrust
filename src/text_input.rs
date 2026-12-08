@@ -5,11 +5,45 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, rgb, size,
 };
 
 use unicode_segmentation::*;
+
+fn displayed_text(content: &str, masked: bool) -> SharedString {
+    if masked {
+        "*".repeat(content.graphemes(true).count()).into()
+    } else {
+        content.to_owned().into()
+    }
+}
+
+fn display_to_content_index(content: &str, index: usize, masked: bool) -> usize {
+    if masked {
+        content
+            .grapheme_indices(true)
+            .nth(index)
+            .map_or(content.len(), |(offset, _)| offset)
+    } else {
+        let mut offset = index.min(content.len());
+        while !content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+}
+
+fn content_to_display_index(content: &str, index: usize, masked: bool) -> usize {
+    if masked {
+        content
+            .grapheme_indices(true)
+            .take_while(|(offset, _)| *offset < index)
+            .count()
+    } else {
+        index
+    }
+}
 
 actions!(
     text_input,
@@ -199,7 +233,11 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        display_to_content_index(
+            &self.content,
+            line.closest_index_for_x(position.x - bounds.left()),
+            self.masked,
+        )
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -413,10 +451,12 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
-        if last_layout.text != self.content {
+        if last_layout.text != displayed_text(&self.content, self.masked) {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
+        let range = content_to_display_index(&self.content, range.start, self.masked)
+            ..content_to_display_index(&self.content, range.end, self.masked);
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(range.start),
@@ -450,11 +490,15 @@ impl EntityInputHandler for TextInput {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
 
-        if last_layout.text != self.content {
+        if last_layout.text != displayed_text(&self.content, self.masked) {
             return None;
         }
         let utf8_index = last_layout.closest_index_for_x(line_point.x);
-        Some(self.offset_to_utf16(utf8_index))
+        Some(self.offset_to_utf16(display_to_content_index(
+            &self.content,
+            utf8_index,
+            self.masked,
+        )))
     }
 }
 
@@ -503,17 +547,18 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = if input.masked {
-            "*".repeat(input.content.len()).into()
-        } else {
-            input.content.clone()
-        };
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let content = displayed_text(&input.content, input.masked);
+        let display_index = |index| content_to_display_index(&input.content, index, input.masked);
+        let selected_range =
+            display_index(input.selected_range.start)..display_index(input.selected_range.end);
+        let cursor = display_index(input.cursor_offset());
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0.65, 1.))
+            (
+                input.placeholder.clone(),
+                rgb(crate::ui_theme::TEXT_MUTED).into(),
+            )
         } else {
             (content, style.color)
         };
@@ -527,6 +572,7 @@ impl Element for TextElement {
             strikethrough: None,
         };
         let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+            let marked_range = display_index(marked_range.start)..display_index(marked_range.end);
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -583,7 +629,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    rgb(crate::ui_theme::SELECTED),
                 )),
                 None,
             )
@@ -642,8 +688,14 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
+            .id("text-input")
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
+            .tab_index(0)
+            .border_1()
+            .border_color(rgb(crate::ui_theme::BORDER_CONTROL))
+            .rounded(px(crate::ui_theme::RADIUS))
+            .focus(|style| style.border_color(rgb(crate::ui_theme::FOCUS)))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -662,17 +714,17 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0x152338))
-            .text_color(rgb(0xe4eaf3))
+            .bg(rgb(crate::ui_theme::CONTROL))
+            .text_color(rgb(crate::ui_theme::TEXT))
             .overflow_hidden()
-            .line_height(px(22.))
-            .text_size(px(14.))
+            .line_height(px(crate::ui_theme::LINE))
+            .text_size(px(crate::ui_theme::BODY))
             .child(
                 div()
-                    .h(px(32.))
+                    .h(px(crate::ui_theme::CONTROL_HEIGHT - 2.))
                     .w_full()
                     .p(px(4.))
-                    .bg(rgb(0x152338))
+                    .bg(rgb(crate::ui_theme::CONTROL))
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -702,6 +754,16 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 impl TextInput {
+    pub fn set_content(&mut self, content: String, cx: &mut Context<Self>) {
+        self.content = content.into();
+        self.selected_range = 0..0;
+        self.marked_range = None;
+        self.last_layout = None;
+        self.last_bounds = None;
+        self.selection_reversed = false;
+        self.is_selecting = false;
+        cx.notify();
+    }
     pub fn new(content: String, placeholder: &str, masked: bool, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
@@ -715,5 +777,45 @@ impl TextInput {
             is_selecting: false,
             masked,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masked_click_maps_to_utf8_boundary_before_editing() {
+        let mut content = "é🔑e\u{301}汉".to_owned();
+        assert_eq!(displayed_text(&content, true).as_ref(), "****");
+        // Previously mask position 1 was used as byte offset 1, inside 'é'.
+        let start = display_to_content_index(&content, 1, true);
+        let end = display_to_content_index(&content, 2, true);
+        assert_eq!(start, "é".len());
+        assert_eq!(&content[start..end], "🔑");
+        content.replace_range(start..end, "X");
+        assert_eq!(content, "éXe\u{301}汉");
+    }
+
+    #[test]
+    fn masked_cursor_and_selection_round_trip_grapheme_boundaries() {
+        let content = "é🔑e\u{301}汉";
+        for index in 0..=4 {
+            let offset = display_to_content_index(content, index, true);
+            assert!(content.is_char_boundary(offset));
+            assert_eq!(content_to_display_index(content, offset, true), index);
+            let _safe_selection = &content[..offset];
+        }
+        assert_eq!(
+            display_to_content_index(content, usize::MAX, true),
+            content.len()
+        );
+    }
+
+    #[test]
+    fn unmasked_offsets_remain_valid_utf8_indices() {
+        assert_eq!(display_to_content_index("éx", 1, false), 0);
+        assert_eq!(display_to_content_index("éx", 2, false), 2);
+        assert_eq!(display_to_content_index("éx", 99, false), 3);
     }
 }
